@@ -444,7 +444,7 @@ Design principles for the browser component (lives in `vedanta-systems`): clean,
 
 ## Open source positioning
 
-The repository is MIT-licensed from day one. The README frames the project as **the first open-source reference implementation of the IEX DEEP+ (DPLS) parser in any language**, with the public daily-narrative site as a working demo. The TOPS parser is kept as the validation oracle (and as a contribution to the existing open-source ecosystem alongside it). This positioning is on-brand for IEX's transparency mission and avoids the "portfolio piece" framing.
+The repository is MIT-licensed from day one (see [`LICENSE`](LICENSE)). The README frames the project as **the first open-source reference implementation of the IEX DEEP+ (DPLS) parser in any language**, with the public daily-narrative site as a working demo. The TOPS parser is kept as the validation oracle (and as a contribution to the existing open-source ecosystem alongside it). This positioning is on-brand for IEX's transparency mission and avoids the "portfolio piece" framing.
 
 Repo layout:
 
