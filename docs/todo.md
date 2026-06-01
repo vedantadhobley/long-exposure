@@ -134,6 +134,121 @@ across a re-run window will miss cache-hit rows that should be included.
 on selected_id and filter selected_events by trading_date, not by
 INTERPRET's created_at.
 
+### 6. Live updates (SSE) for the frontend — next-weekend candidate (2026-06)
+
+Mirror the found-footy live-refresh pattern so the frontend auto-updates
+when the nightly cron lands new data, rather than requiring manual page
+refresh.
+
+The found-footy pattern works because its worker runs IN-PROCESS with
+the Node API — a worker call directly `sseClients.forEach(c => c.write(...))`
+to broadcast. Long Exposure can't do that — the Java worker is a
+separate container with no shared memory with `vedanta-systems-prod-api`.
+
+**Cleanest bridge: Postgres `LISTEN/NOTIFY`.**
+
+  - **Java worker (FinalizeDay)**: `NOTIFY 'le_data_updated', trading_date::text`
+    on every successful day completion.
+  - **Node API** (vedanta-systems): `LISTEN 'le_data_updated'` on the
+    long-exposure-prod-postgres connection at startup. Forward to all
+    SSE clients in `sseClients: Set<Response>`.
+  - **Frontend**: `new EventSource('/api/long-exposure/stream')` in the
+    long-exposure-browser component. On message, refetch the `/dates`
+    + the current day. SWR cache invalidation handles re-render.
+
+Code shape ≈ 80 lines total:
+  - vedanta-systems `src/server/routes/long-exposure.ts`: add LISTEN handler
+    + `GET /api/long-exposure/stream` endpoint mirroring found-footy.ts
+  - long-exposure parser: add `NOTIFY` to `FinalizeDayWorkflowImpl` (or
+    `SynthesizeDayActivityImpl` if we want per-day not per-finalize)
+  - vedanta-systems frontend: ~15 lines of `EventSource` + SWR mutate
+
+**Value**: marginal for daily-cadence content (~1 update/day at 1 AM ET
+when ~0 users online). Real-product reason is consistency with the
+found-footy pattern — anyone arriving at the codebase later expects the
+pattern to be uniform across the workspace.
+
+**Pre-implementation alternative**: 5-min SWR polling on
+`/api/long-exposure/latest` is essentially free and gives the same UX
+without any cross-process plumbing. Could ship that first as v1.5 if
+the SSE work doesn't earn its weekend.
+
+### 7. Symbol-quality filtering at the selection layer (2026-06-01 manual cleanup)
+
+Discovered ~1 hour before launch: the v20 ship dataset contained
+4 categories of low-quality symbols leaking into the public-facing
+exec summaries and per-event timeline:
+
+  - **Nasdaq test tickers** (ZJZZT, ZVZZT, ZWZZT, ZXZZT) — Nasdaq
+    halts these daily for infrastructure-test purposes. They are
+    NOT real securities but were narrated as if they were ("ZVZZT
+    trading was halted for 50m 1s..."). 9 selected_events rows
+    across 4 of the 11 launch days. Manually deleted pre-launch.
+  - **SPAC IPO units** (PECEU, APURU, BRKHU, FXACU, CNXU, GIEQ,
+    OHACU) — real IPO halts but the symbols reference table has no
+    company name for them, so prose + exec summary bullets render
+    ticker-only ("Longest halt: PECEU 3h 37m"). Affects whitepaper
+    Section 9.1 — PECEU is referenced as 05-22's longest halt.
+  - **Suffixed special-status securities** (TYG^#, VECA^, OTAI=,
+    BWIV+, DHY^, WENC^, RF-F, BFH-B, FHN-H, KPET+, MET-E, SAGU+,
+    SAGU^) — same: real securities, no company name in the
+    symbols table because the NASDAQ/EDGAR refresh doesn't carry
+    suffixed variants.
+  - **APURU iceberg** — the same APURU ticker appears as both halt
+    AND iceberg on 05-21, both ticker-only.
+
+**Manual launch fix (executed 2026-06-01):**
+```sql
+BEGIN;
+DELETE FROM narratives WHERE symbol ~ '^Z.+ZZT$';
+DELETE FROM interpretations WHERE symbol ~ '^Z.+ZZT$';
+DELETE FROM selected_events WHERE symbol ~ '^Z.+ZZT$';
+COMMIT;
+```
+Then `IEX_BACKFILL_DATA_TABLES=<date>` for each affected day
+(05-11, 05-13, 05-18, 05-19, 05-20) to rebuild data_table from
+the cleaned selected_events. Then re-ran scripts/dev-to-prod-copy.sh
+to push to prod. Total cost: ~10 min.
+
+**Permanent fix (post-launch — structural):**
+
+Two complementary changes at the data layer:
+
+1. **Filter Nasdaq test tickers at selection time.** Add a regex
+   exclusion in `SelectTopEventsActivityImpl` for `symbol ~ '^Z.+ZZT$'`.
+   These tickers will never carry real signal; filtering at select
+   beats post-hoc deletion. Could also filter at scoring time but
+   selection is simpler.
+
+2. **Require company_name for exec_summary headline eligibility.**
+   In `DailyDataTableBuilder.executiveSummary()` and equivalents,
+   when picking the "Longest halt" / "Largest block" headlines,
+   prefer events with non-null company_name. Fall back to ticker-
+   only if no qualifying alternative exists. Keep ticker-only
+   events in the per-event timeline (drill-down), just don't
+   feature them as headlines.
+
+A third post-launch consideration:
+
+3. **Better symbols-reference coverage.** SPAC IPO units (* U
+   suffix) and suffixed securities (^, +, =, .-, etc.) are
+   typically not in NASDAQ's `nasdaqlisted.txt` or EDGAR's
+   `company_tickers.json`. To pick them up, `RefreshSymbolsWorkflow`
+   would need a third source — likely the SEC EDGAR S-1/S-1A
+   filings or a paid market-data feed. Lower priority than (1) +
+   (2) since the data already has the right ticker; only the
+   display name is missing.
+
+**Why this slipped through pre-launch auditing**: every audit
+query I ran sampled by `ORDER BY score DESC` or by specific
+expected tickers. I never ran outlier scans like
+`SELECT DISTINCT symbol WHERE symbol ~ '[^A-Z]'` or
+`SELECT WHERE company_name IS NULL`. The verifier passes ZVZZT
+narratives because the ticker IS in the breakdown — the verifier
+checks grounding, not editorial appropriateness. Lesson for the
+v2 audit playbook: include systematic outlier scans on the public
+display surface, not just verifier-grounded prose checks.
+
 ---
 
 ## Where we are right now (pre-launch)
