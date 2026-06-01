@@ -21,8 +21,18 @@ public final class FinalizeDayWorkflowImpl implements FinalizeDayWorkflow {
 
     private static final Logger LOG = Workflow.getLogger(FinalizeDayWorkflowImpl.class);
     private static final int RETENTION_WEEKS = 2;
-    /** Wall-clock TTL for /storage/raw/*.pcap.gz, independent of pipeline status. */
-    private static final int RAW_FILE_RETAIN_DAYS = 3;
+    /**
+     * Wall-clock TTL for /storage/raw/*.pcap.gz, independent of pipeline status.
+     * Aligned to RETENTION_WEEKS * 7 = 14 days so the raw files outlive the wire
+     * data they parsed into. While the wire data is still in Postgres (≤14 days),
+     * we keep the option to re-Score with EnrichAnalyticsActivity's book-replay
+     * tier. Once the wire data ages out via the retention sweep, the pcap is
+     * also unnecessary. Lesson codified 2026-05-31 after EnrichAnalytics ran
+     * with the warning "book-replay skipped — pcap not on disk" across the
+     * launch dataset, leaving depth_from_touch + pct_of_book_removed metrics
+     * structurally absent for 8 of 11 days.
+     */
+    private static final int RAW_FILE_RETAIN_DAYS = 14;
 
     private final CompressChunksActivity compressor = Workflow.newActivityStub(
             CompressChunksActivity.class,
