@@ -2,6 +2,142 @@
 
 Project scratchpad, agent + human editable. Cross-references @plan.md (sprint-by-sprint history), @decisions.md (architectural rationale), and @scoring-and-narration.md (the scoring + narration design spec).
 
+Last refresh: 2026-06-01.
+
+---
+
+## 🚀 Post-launch backlog — known residuals from the v20 ship dataset (2026-06-01)
+
+These were observed during the v20 final 11-day run while we were in launch
+lockdown. Not blocking launch (UI filters where applicable, prose is correct
+where it appears). Address after the public launch settles.
+
+### 1. SYNTHESIZE fabrication on busy days — 2 of 11 days
+
+Observed on 2026-05-11 + 2026-05-14 v14 synth. Two distinct failure shapes,
+both caught by SynthesisVerifier:
+
+**05-11: per-symbol count fabrication.** Model violated the QUALITATIVE-ONLY
+rule:
+  - "TQQQ ... 4 liquidity withdrawals" — actual count was 8
+  - "STX ... 18 aggressive sweeps" — STX had ZERO sweep events
+  - "MU ... 100 iceberg" — MU had ZERO iceberg events
+  - prose numbers "260" and "20000" appeared with no haystack source
+
+**05-14: ticker / company name fabrication.** Model invented tickers/names
+that weren't narrated on that day:
+  - "Cerebras Systems (CBRS)" — fabricated entity
+  - "Erok" — fabricated ticker
+  - "SPDR" — brand prefix used as a standalone ticker (not narrated)
+
+Both caught by verifier, all 3 retries (temperature 1.0 variance) produced
+similar fabrications. Final state: `verifier_passed=FALSE` on both days,
+stored anyway after exhausting retries.
+
+Frontend filters by `verifier_passed=TRUE` for the daily synth banner, so
+this day shows no top-of-day prose — just the per-event timeline + the
+deterministic data_table. Acceptable for ship.
+
+**Why it happened**: 05-11 is a heavy multi-symbol day (multiple ETF families
++ semiconductor names + small-caps). Many events per symbol, many scorers
+firing. The model wanted to enumerate per-symbol "X had N events" instead of
+qualitative themes. The qualitative-only rule + verifier net was supposed to
+suppress this; rule worked, verifier worked, but retries didn't clear.
+
+**Fix candidates**:
+  - (a) synth-v15 with stronger anti-enumeration rule + explicit examples
+        of the failure mode (showing the model what NOT to write).
+  - (b) Re-roll just 05-11's synth with different sampling parameters
+        (lower temperature, more presence penalty) — one-shot retry.
+  - (c) Accept as known limitation; 1 day out of 11. Frontend handles
+        gracefully via verifier_passed filter.
+
+**Cost**: (a) ~30 min full re-synth across 11 days; (b) ~5 min single-day;
+(c) zero.
+
+### 2. INTERPRET first-sentence restatement creates visual redundancy
+
+INTERPRET prose opens by restating the event before adding new context:
+
+  > "On AMD, **a sell-side layering event spanning 116 distinct levels
+  > between $428.91 and $431.00** followed a pre-event window where the
+  > book was balanced. The pattern preceded an immediate post-event surge
+  > in volume to 12,533 shares with a VWAP that moved 8.2 bps higher."
+
+The bolded part recaps DESCRIBE. The unbolded second sentence IS the genuine
+INTERPRET context. When the frontend displays DESCRIBE + INTERPRET stacked,
+readers see redundancy ("I just read that"). The prose is CORRECT (each
+paragraph stands alone), but the side-by-side display reveals overlap.
+
+**Pattern is present in ~90%+ of INTERPRET prose** — the model treats
+INTERPRET as a complete paragraph that needs a subject opener, then adds
+sequential context. Architecturally intentional but UX-suboptimal.
+
+**Fix candidates**:
+  - (a) interpret-v17 prompt rule: "Do NOT restate the event's subject/
+        time/duration. START directly with the surrounding context."
+        Forces INTERPRET to open with the new fact, not a recap. ~2.5 hr
+        joi re-run across the dataset (interpret-only, cache-busted by
+        the version bump).
+  - (b) Frontend display change: hide INTERPRET behind a "Show context"
+        expander. Casual readers see DESCRIBE only; curious readers
+        click for context. No backend change.
+  - (c) Frontend smart merge: dedupe overlapping content between
+        DESCRIBE + INTERPRET, show only the genuine context. Brittle.
+
+**Recommended**: (b) for v1 — frontend-only, no joi cost. INTERPRET stays
+in the API for analysts who want depth. Casual readers get clean prose.
+Address (a) in a v2 prompt iteration if click-through data shows INTERPRET
+is valuable to expose more prominently.
+
+### 3. INTERPRET `pre_event_ofi` field-name leak — 14.8% of events
+
+Pattern observed in 23/155 INTERPRET rows on 05-08:
+
+  > "...the book was balanced (pre_event_ofi -0.01)..."
+  > "...balanced (pre_event_ofi 0.0)..."
+
+Model uses the canonical class label AND tacks on the raw field name as a
+parenthetical. The v16 prompt rule says "render the class label or omit
+the metric entirely; do NOT render bare 'pre_event_ofi 0.0' with the field
+name". Model interprets "bare" as "without context" and reads parenthetical
+as having context.
+
+**Fix**: interpret-v17 prompt sharpening: "Field names like `pre_event_ofi`
+are internal identifiers and must NEVER appear in prose, including as
+parentheticals. Render only the class label ('balanced') or the bare
+numeric value ('-0.01'), never both with the field name."
+
+Same v17 bump as item 2; can ship together.
+
+### 4. ~~Sweep "measured X bps" canonical variance — 21% of sweep prose~~ **(false positive — struck)**
+
+My audit grep `measured \d.+(bps|basis point)` matched 6/28 sweep narratives,
+but on closer inspection the pattern was on `effective_spread_bps`, NOT on
+slippage. The slippage prose ("14.8 bps slippage down against the prevailing
+quote") IS canonical. "Effective spread measured 13.8 bps during the window"
+is grammatical journalist prose for a different metric that had no canonical
+defined. Not an issue; struck from the residuals list.
+
+### 5. INTERPRET cache-hit + FK-relink ordering (operational)
+
+When PROMPT_VERSION bumps invalidate the narrate cache (extract-v20),
+INTERPRET cache (interpret-v16) does NOT auto-invalidate because the
+interpretation_hash uses different inputs. The cache-hit re-links the
+existing INTERPRET row's `selected_id` to the new selected_events row.
+Working as designed — see decisions.md FK relink entry — but worth
+documenting that during a re-run, INTERPRET rows have `created_at` from
+the ORIGINAL run, not the re-run. Filtering INTERPRETs by `created_at`
+across a re-run window will miss cache-hit rows that should be included.
+
+**Query pattern to use**: filter INTERPRETs by JOIN to selected_events
+on selected_id and filter selected_events by trading_date, not by
+INTERPRET's created_at.
+
+---
+
+## Where we are right now (pre-launch)
+
 Last refresh: 2026-05-25.
 
 > **🚀 Active sprint: see [`launch-sprint.md`](launch-sprint.md)** — 10-day plan, 2026-05-21 through 2026-05-30, ending in Monday 2026-06-01 publication. Whitepaper writing happens Sunday in parallel; IEX day 1 is Tuesday 2026-06-02. This `todo.md` continues to track the rolling open items + post-launch backlog; `launch-sprint.md` is the explicit work plan with daily milestones and acceptance criteria.

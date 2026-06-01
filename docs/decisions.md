@@ -6,6 +6,298 @@ Append-only record of architectural and operational decisions, ordered by date. 
 
 ---
 
+## 2026-06-01 — Production launch: stack lit, dev runs paused, prod runs autonomous cron
+
+The dev/prod operational model formalized as part of the ship sequence.
+
+**Two independent stacks** with separate Temporal instances and Postgres
+backends, on the same `luv` host:
+  - **Dev**: development + iteration. Cron PAUSED. Used for prompt
+    iteration, ad-hoc workflows, and the seed-dataset compute (the
+    11-day final v20 run).
+  - **Prod**: nightly autonomous via cron. Cron registers on first
+    worker startup with `PipelineWorkflow` (the universal entry — not
+    legacy `DailyPipelineWorkflow`). Both schedules
+    (`daily-pipeline-cron`, `refresh-symbols-weekly`) paused-by-default
+    on register; operator unpauses for go-live.
+
+**Why two stacks and not one**:
+  - Iteration on prompts requires re-running workflows. Doing this in
+    prod would write speculative prose into the public-facing dataset.
+  - Dev has heavy wire data (2 weeks of compressed pcap-parsed events,
+    ~130 GB Postgres) used for re-Score testing. Prod doesn't need this
+    until its own cron starts populating it.
+  - Joi GPU contention: only one LLM workflow runs at a time across the
+    JVM-wide `Semaphore(2, fair)`. Dev paused cron means no automatic
+    contention with prod's nightly fire.
+
+**Seed-then-handoff model:**
+  1. Dev runs the launch-quality 11-day SCORE_AND_LLM final
+  2. `scripts/dev-to-prod-copy.sh` copies the narrative-layer tables
+     (narratives, interpretations, daily_synthesis, weekly_aggregate,
+     quarterly + yearly aggregates, selected_events, symbols, plus the
+     2 bookkeeping tables) from dev → prod via pg_dump --data-only.
+     Skips scored_events (~10M rows; not needed by the read API).
+  3. Prod cron unpauses, fires Tue 06-02 0:00 ET processing T-1.
+
+**Frontend integration**:
+  - Dev frontend (vedanta-systems-dev) queries long-exposure-dev-postgres
+    over the `luv-dev` docker network. Used for development view.
+  - Prod frontend (vedanta.systems, served by vedanta-systems-prod)
+    queries long-exposure-prod-postgres over `luv-prod`. The public
+    surface.
+  - Both stacks expose the same Express API route
+    (`/api/long-exposure/*`); the connected postgres determines whose
+    data the route serves.
+
+**Joi compute model**: dev is paused, prod is autonomous. Iteration runs
+ad-hoc on dev (developer kicks workflows manually); the prod cron
+processes T-1 every Tue–Sat at midnight ET. The joi semaphore enforces
+"only one LLM workflow runs at a time" even across stacks; in normal
+operation only the prod cron + an occasional ad-hoc dev workflow
+contend for slots.
+
+**See `scripts/dev-to-prod-copy.sh` for the copy procedure and
+`docs/operations.md` for the bring-up runbook.**
+
+---
+
+## 2026-06-01 — v20 ship stack: depth-metric promotion + LW magnitude bands + raw-file TTL fix
+
+The final pre-launch round of structural fixes between v18 and the ship
+run. Three independent issues surfaced during the post-v18 single-day
+test on 05-08 + the user-driven prose audit.
+
+### 1. Depth metrics structurally missing from the breakdown (v19)
+
+After v18 successfully fixed the canonical-vocabulary contradictions
+across the per-scorer extract prompts, an audit of v18 prose found that
+layering events surfaced `depth_from_touch_near_bps` in 0/30 narratives
+and liquidity_withdrawal events surfaced `pct_of_book_removed` in 0/24.
+The structural rule "REQUIRED when present" was in place in the prompt
+but the model wasn't using these fields.
+
+Root cause: **the fields weren't in the breakdown at all.** The
+`EnrichAnalyticsActivity` book-replay tier (which computes these specific
+fields by reconstructing the order book at event timestamps from the day's
+DPLS pcap) had run with the warning *"book-replay skipped — pcap not on
+disk: /storage/raw/20260508_IEXTP1_DPLS1.0.pcap.gz (book-state stats
+omitted)"* — because pcaps had been retention-deleted before Score ran.
+
+So no amount of prompt engineering could surface fields that didn't exist.
+The fix required:
+  1. **Re-download the 8 missing DPLS pcaps** (~104 GB total, ~1 hour
+     over the network) for the launch dataset days
+  2. **Bump `RAW_FILE_RETAIN_DAYS` 3 → 14** in `FinalizeDayWorkflowImpl`
+     to align with wire-data retention so future re-Scores within the
+     14-day window can always run book-replay
+  3. **Re-run SCORE_AND_LLM** on all 11 days so EnrichAnalytics fills
+     the depth metrics with the pcaps present
+
+Verified on the post-fix 05-08 single-day test: layering surfaced
+`depth_from_touch_near_bps` in 28/29 = 96.5%; liquidity_withdrawal
+surfaced `pct_of_book_removed` in 16/24 = 67% (the 8 LW events without
+the metric are ones where the book GREW during the event window — the
+metric is correctly omitted in that case per `addPctOfBook`'s
+`removed >= 0` guard).
+
+The retention-day misalignment was a real operational bug — pcap files
+should follow the same lifetime as the wire data they parsed into. Lesson
+codified in the `RAW_FILE_RETAIN_DAYS` JavaDoc.
+
+PROMPT_VERSION bumps: `extract-v19-promote-depth-metrics-2026-05-31`
+(promoted `pct_of_book_removed` to position 2 in LW HEADLINE FIELDS,
+`depth_from_touch_near_bps` to position 3 in LAYERING, marked both
+REQUIRED-when-present with explicit "load-bearing magnitude" /
+"load-bearing geometric anchor" rationale).
+
+### 2. v20 LW magnitude severity bands
+
+After v19 confirmed `pct_of_book_removed` was surfacing in prose, the user
+asked whether the magnitude bands across the LW distribution were being
+appropriately framed. The 05-08 LW distribution showed:
+  - max: 47.5% (SQQQ — nearly half the displayed book gone in 10 sec)
+  - median: 17.5%
+  - min: 2.8% (QQQ — churn rather than depletion)
+  - The 47.5% events DO represent a structurally different phenomenon
+    from the 9.3% events: the former is a genuine liquidity vacuum;
+    the latter is high cancel-rate with replacement flow (quote churn)
+
+The model in v19 used the canonical "removed N% of displayed depth" phrase
+consistently but didn't differentiate severity in framing. A 9.3% event
+read the same way as a 47.5% event.
+
+Added per-scorer severity bands to LIQUIDITY_WITHDRAWAL prompt body:
+  - `< 5%`: characterize as quote churn ("deletes absorbed by replacement")
+  - `5-15%`: minor local depletion
+  - `15-30%`: meaningful short-term withdrawal
+  - `30-50%`: SEVERE — lead with magnitude ("nearly half the book")
+  - `≥ 50%`: catastrophic — "near-total liquidity vacuum" framing
+
+PROMPT_VERSION `extract-v20-lw-magnitude-bands-2026-06-01`. The bands
+guide framing, not vocabulary substitution — model still uses canonical
+"removed N% of displayed depth" but the dramatic severity framing only
+applies to the upper bands. Verified working: 05-08 SQQQ at 47.5% renders
+with severity framing, QQQ at 2.8% renders as neutral observation.
+
+### 3. v16 INTERPRET "regime overclaim" — vocabulary discipline correction
+
+User pushback on "regime shift" usage in INTERPRET drift prose. v15's
+drivers-list refactor had reduced DESCRIBE drift regime-shift from 100%
+to 0% (eventNoun fix) but INTERPRET still used the phrase organically at
+~54% rate. The user's challenge: **is "regime shift" actually accurate?**
+
+Honest answer: NO. The technical definition of a regime shift in finance
+is a *persistent* structural change in market behavior — multi-day, with
+evidence of a new equilibrium, detected via change-point analysis (CUSUM,
+hidden Markov models, etc.). Our `time_in_book_drift` scorer fires on the
+**first day** a symbol's average order-lifetime runs N× its trailing
+median. We observe today's anomaly without evidence it persists past
+today. Same for `volume_deviation`.
+
+Calling that a "regime shift" overclaims persistence we don't observe.
+
+Fix (interpret-v16):
+  - **Catalog `mechanism` field** explicitly states: "NOT a regime change;
+    that would require multi-day persistence and a change-point detector
+    (neither is in scope for this scorer)."
+  - **INTERPRET prompt** adds an INTER-DAY VOCABULARY DISCIPLINE section
+    with a FORBIDDEN list ("regime shift", "regime change", "structural
+    shift", "new normal", "marked the start of") and CORRECT VOCABULARY
+    list ("shift", "compression", "expansion", "drift", "deviation",
+    "anomaly", "day-level departure", "today's outlier").
+  - Both `documentedDrivers` for `volume_deviation` + `time_in_book_drift`
+    re-worded with "TODAY" qualifiers (e.g., "high-frequency algorithmic
+    participants increasing activity TODAY" rather than the open-ended
+    "increasing activity").
+
+PROMPT_VERSION `interpret-v16-no-regime-overclaim-2026-06-01`. Verified on
+the 05-08 11-day day-1 run: 0/155 interpretations mention "regime".
+
+### 4. SYNTHESIZE v14 explicit lede-variety rule
+
+After v13 trimmed the system prompt to remove formulaic templates, a
+single-day test on 05-20 showed the synth STILL led with "pervasive
+regime shift" framing because:
+  - 30 inter-day drift events that day = strong signal
+  - Model's journalist instinct is to lead with the biggest structural
+    story of the day
+  - "Regime shift" is the accurate-but-overclaiming term that fits
+
+v14 adds an explicit STYLE rule: "DO NOT open the paragraph with 'regime
+shift' framing. Even when inter-day signals are dominant, lead with one
+of: [4 alternative shapes]. Inter-day signals can appear MID-paragraph."
+
+Verified on 05-20 synth-only re-test: lede became "IWM's series of
+massive liquidity withdrawals in the early session set a tone of depth
+instability that permeated the regular hours..." — specific symbol +
+specific event + structural impact, with the inter-day signal appearing
+in sentence 3 as a quantified observation. Word "regime" appears 0 times
+in the full paragraph.
+
+PROMPT_VERSION `synthesize-v14-lede-no-regime-2026-05-31`. Companion
+`aggregate-v13-lede-variety-2026-05-31` for AGGREGATE-week applies the
+same STYLE rule across the rollup tier.
+
+**The principle behind all four fixes**: when soft guidance produces a
+residual problem, name the specific constraint explicitly with empirical
+evidence that softer guidance failed. v15's holistic refactor removed
+heavy DO/DON'T lists in favor of structured data — but a few edge cases
+needed explicit guardrails. The hardening from soft → specific was
+justified by data, not invented.
+
+---
+
+## 2026-05-31 (later) — v18 pre-run audit: structural fixes beyond v15
+
+After v15 holistic refactor + single-day test on 05-20, an audit before
+the 11-day re-run surfaced **four additional load-bearing fixes** the
+v15 work had missed. All four are in the same "structural fix at the
+data layer, not the prompt" pattern established 2026-05-30:
+
+1. **`time_in_book_drift` eventNoun was literally `"order-lifetime
+   regime shift"`** (ScorerPrompts.java) — the `what_happened` field
+   the DESCRIBE blueprint emits used this noun verbatim. Every drift
+   narrative said "regime shift" in its lede because the data layer
+   handed the model the phrase as required vocabulary. Catalog drivers
+   fix (v15) didn't address this — DESCRIBE doesn't read the catalog.
+   Renamed to `"order-lifetime shift"`; added body warning explicitly
+   forbidding "regime shift" phrasing. Result: DESCRIBE drift
+   narratives went from 100% containing "regime shift" → 0%.
+
+2. **Per-scorer extract prompts contradicted COMMON_PREAMBLE's
+   canonical vocabulary in 4 places** (extract-v17 fixed all four):
+   - iceberg prompt: "display ratio of N%" — contradicted COMMON_PREAMBLE's
+     "displayed tip represented N%" canonical form
+   - sweep prompt example: "slippage of N bps up" — contradicted
+     "slipped N bps" canonical form
+   - liquidity_withdrawal prompt: "of the displayed book" — contradicted
+     "of displayed depth" canonical form
+   - layering prompt: "off the touch" — contradicted "from the touch"
+
+   These were leftovers from when each per-scorer prompt was written
+   in isolation. Refactor A (per-scorer prompts) unblocked them from
+   contradicting each other but didn't check them against the
+   universal canonical vocabulary in COMMON_PREAMBLE. The contradictions
+   caused the model to render the per-scorer leak forms because they
+   were MORE specific (per-scorer prompts come AFTER COMMON_PREAMBLE
+   in the assembly).
+
+3. **Aggregate-Week / Quarter / Year SYSTEM_PROMPTs had template-
+   injection patterns the v13 synth trim missed**: "regimes building
+   or fading across the week", "QUARTER-shaped: persistent regimes",
+   "regime shifts that crossed quarter boundaries". Each is a positive
+   example that becomes a template. Trimmed all three. Bumped:
+   aggregate-v13, aggregate-quarter-v6, aggregate-year-v6.
+
+4. **SYNTHESIZE v13 STYLE rule was too soft** — said "vary your lede"
+   but didn't address the specific phrase. Single-day test on 05-20
+   showed v13 still leads with "pervasive regime shift" framing even
+   with the trimmed system prompt + restructured user prompt.
+
+   On a day where the inter-day signal (20x-400x order lifetime
+   compression across 30 symbols) IS the genuine biggest structural
+   story, the model legitimately wants to lead with it. The fix
+   isn't to suppress the content — it's to suppress the *phrase* as
+   lede framing. Added explicit lede-variety rule in v14:
+
+       "SPECIFICALLY DO NOT open the paragraph with 'regime shift'
+        framing. Even when inter-day signals are dominant, lead with
+        one of: [4 specific alternatives]. Inter-day signals can
+        appear MID-paragraph."
+
+   Result on 05-20: v14 leads with "IWM's series of massive liquidity
+   withdrawals in the early session set a tone of depth instability…"
+   — specific symbol, specific event, score-ordered top event lifted
+   to the lede. Inter-day signal appears in sentence 3 as a quantified
+   observation. The word "regime" appears 0 times in the full paragraph.
+
+**Empirical results from the v18 single-day audit (05-20)**:
+
+| Tier | Pre-v18 | v18 | Notes |
+|---|---|---|---|
+| DESCRIBE drift "regime shift" | 100% | **0%** | eventNoun fix |
+| Iceberg "display ratio of N%" leak | dominant | **0/13** | canonical contradiction fix |
+| Sweep "slippage of N bps up" leak | dominant | 1/24 | canonical contradiction fix |
+| INTERPRET drift "regime" rate | 100% | 54.8% | catalog drivers fix (v15) |
+| SYNTHESIZE lede frames as "regime shift" | yes (v12+v13) | **no (v14)** | explicit lede-variety rule |
+| Verifier pass rate | 99.2% | 98.7% | 2 failures = known Round 9 |
+
+**The transferable principle (extension of the v15 insight)**:
+Examples become templates — including examples in *required vocabulary
+fields* (eventNoun) and examples in *negative-space rules* ("vary your
+lede" without specifying what to avoid). Strongest fixes combine:
+1. Remove the template-injection point at the data layer (eventNoun fix)
+2. Provide structured data, not prose strings (catalog drivers list)
+3. State the constraint explicitly when soft guidance fails (v14 lede rule)
+
+This is NOT a return to prompt-rule sprawl. Each rule we add must have
+empirical evidence that softer guidance failed. The v14 lede rule has
+that evidence: v13's "vary your lede" produced same lede framing as v12.
+The hardening from soft → specific is justified by data, not invented.
+
+---
+
 ## 2026-05-31 — v15 holistic prompt refactor: examples become templates; trust the model with data, not rules
 
 The deepest prompt-engineering insight of the project, surfaced by direct user

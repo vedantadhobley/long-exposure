@@ -2,6 +2,94 @@
 
 Common operational tasks. Companion to @../deploy/INFRA-NOTES.md (host-level setup) — this doc is the day-to-day reference.
 
+## Production launch procedure (one-time, 2026-06-01)
+
+The dev → prod handoff that lit the public-facing stack. See
+`decisions.md` 2026-06-01 for the architectural rationale (dev paused
+/ prod autonomous model). Reproducible sequence:
+
+```bash
+# 1. Verify the launch dataset on dev is complete + audited
+docker exec long-exposure-dev-postgres psql -U leuser -d longexposure -c "
+  SELECT trading_date, verifier_passed,
+         substring(synthesis_text for 100) AS lede
+  FROM daily_synthesis WHERE prompt_version='synthesize-v14-lede-no-regime-2026-05-31'
+  ORDER BY trading_date;
+"
+# Expected: 11 days of synth-v14 entries. UI filters verifier_passed=FALSE,
+# so a few failed days are acceptable — they just lack a top-of-day banner.
+
+# 2. Bring up the prod stack on luv
+cd ~/workspace/dev/long-exposure
+docker compose -f docker-compose.yml up -d
+# Verify all 6 containers come up healthy: postgres, temporal-postgres,
+# temporal, temporal-ui, adminer, worker
+
+# Verify prod worker registered the cron correctly (auto on first start)
+docker exec long-exposure-prod-temporal temporal schedule list
+# Expected:
+#   daily-pipeline-cron     -> PipelineWorkflow      (PAUSED)
+#   refresh-symbols-weekly  -> RefreshSymbolsWorkflow (PAUSED)
+# Both paused on register — prod stays inert until step 5.
+
+# 3. Seed prod with dev's narrative dataset
+bash scripts/dev-to-prod-copy.sh
+# What it does:
+#   - Applies schema.sql on prod (idempotent)
+#   - TRUNCATEs the narrative-layer tables on prod (safe — prod is empty)
+#   - pg_dump --data-only of 10 tables from dev → /tmp/le-narratives-dump-*.sql
+#   - psql restore into prod
+#   - Verifies row counts match
+# Skips: scored_events (~10M rows, not API-required), wire-format hypertables,
+# order_lifecycle, daily_lifetime_by_symbol, daily_volume_by_symbol cagg.
+# Takes ~5 min. Idempotent — re-running rolls dev's current state into prod.
+
+# 4. Smoke test the read API + frontend integration
+# (The vedanta-systems-prod-api connects to long-exposure-prod-postgres
+# over the luv-prod docker network; no extra config needed.)
+docker exec vedanta-systems-prod-api wget -qO- http://localhost:3001/api/long-exposure/health
+# Expected: {"status":"ok","narratives_total":~1700,"dates_available":11}
+
+# Browse to vedanta.systems → long-exposure section, sample a few days.
+
+# 5. Unpause prod cron for ongoing autonomous operation
+docker exec long-exposure-prod-temporal temporal schedule toggle \
+  --schedule-id daily-pipeline-cron --unpause \
+  --reason "production go-live YYYY-MM-DD"
+# Next fire: midnight ET Tue-Sat, processing T-1.
+
+# 6. (Optional) Gap-fill backfill if launch dataset has a hole
+# E.g., dev seed ends 2026-05-22, but prod cron picks up at 2026-06-02
+# leaving 05-25/26/27/28/29 missing. Kick a one-time PipelineWorkflow:
+WID="prod-backfill-$(printf '%(%s)T' -1)"
+docker exec long-exposure-prod-temporal temporal workflow start \
+  --task-queue long-exposure-daily-pipeline --type PipelineWorkflow \
+  --workflow-id "$WID" \
+  --input '{"dates":["2026-05-25","2026-05-26","2026-05-27","2026-05-28","2026-05-29"],
+            "mode":"FULL_PIPELINE","cascadeRollups":true,
+            "runRetentionSweep":false,"forceReingest":false,
+            "pollUntilReady":false}'
+# Backfill runs Score+LLM for each day. ~50 min/day, ~5 hours for 5 days.
+# Lands in prod's postgres + frontend picks it up automatically.
+```
+
+**Dev/prod operational model after launch:**
+
+- **Dev**: cron PAUSED. Used for prompt iteration + ad-hoc workflows.
+  When you bump a PROMPT_VERSION and want to test, kick a single-day
+  workflow on dev. Don't unpause dev cron — that competes with prod
+  for the joi GPU on the same midnight schedule.
+- **Prod**: cron UNPAUSED. Fires Tue-Sat midnight ET. Processes T-1.
+  Accumulates wire data + narratives autonomously. Joi GPU contention
+  serialized at the JVM-wide `Semaphore(2,fair)` inside `LlamaClient`.
+
+**Joi GPU contention rule**: when iterating on dev, schedule the work
+OUTSIDE 00:00-02:00 ET window so it doesn't compete with prod's nightly
+fire. Both workers share the same `llama-large.joi` model; the semaphore
+prevents crash but serialized waits add latency.
+
+---
+
 ## First-time bring-up (luv)
 
 ```bash
