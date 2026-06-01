@@ -42,7 +42,7 @@ public final class AggregateYearActivityImpl implements AggregateYearActivity {
             .getOrDefault("LLAMA_MODEL", "Qwen3.5-122B-A10B");
 
     /** v3 (2026-05-28 evening) wires AttributionVerifier; see AggregateQuarterActivityImpl. */
-    private static final String PROMPT_VERSION = "aggregate-year-v5-allowed-streak-whitelist-2026-05-31";
+    private static final String PROMPT_VERSION = "aggregate-year-v6-lede-variety-2026-05-31";
 
     /** Quarterly rollups needed in the year before the LLM call fires. */
     private static final int MIN_QUARTERS_FOR_YEAR = 2;
@@ -63,11 +63,18 @@ public final class AggregateYearActivityImpl implements AggregateYearActivity {
             OUTPUT: 5-9 sentences, journalist register. Hard cap 1200 chars.
             Acronyms glossed on first use. No preamble.
 
+            STYLE: vary the lede. A year-long retrospective has many possible
+            shapes — the year defined by a single instrument's dominance, the
+            year that bifurcated into a quiet half and an active half, the
+            year of broad participation vs the year of concentration, the
+            year of a particular pattern type. Let the inputs show you the
+            year's shape. Do not default to "regime" framing.
+
             QUALITATIVE-ONLY RULE. Do NOT enumerate events per symbol or per
-            scorer at the year level. No "X had N events", no cardinal-number
-            -plus-scorer-type sentences. Use qualitative language:
-            "dominated the year", "persistent across quarters", "regime that
-            crossed Q2-Q3 boundary".
+            scorer at the year level. No "X had N events", no cardinal-
+            number-plus-scorer-type sentences. Use qualitative language
+            ("dominated the year", "persistent across quarters", "intensified
+            into the back half").
 
             GROUNDING. Every ticker MUST appear in the inputs. Specific
             numbers are allowed ONLY when they appear verbatim in a quarterly
@@ -83,10 +90,9 @@ public final class AggregateYearActivityImpl implements AggregateYearActivity {
             match an entry there. If the whitelist says NONE, omit streak
             phrasing entirely.
 
-            FOCUS. A YEAR is the longest horizon — prefer themes that play
-            out across multiple quarters: regime shifts that crossed quarter
-            boundaries, instruments that dominated the whole year, structural
-            evolutions visible only at this scale. Avoid quarter-level detail.
+            ZOOM. A YEAR is the longest horizon — stay at quarter-and-above
+            granularity. Avoid quarter-level detail; that belongs in the
+            quarterly paragraphs.
             """;
 
     @Override

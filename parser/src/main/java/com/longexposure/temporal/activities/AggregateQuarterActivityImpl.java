@@ -53,7 +53,7 @@ public final class AggregateQuarterActivityImpl implements AggregateQuarterActiv
      * week tier (AggregateWeekActivityImpl v7). v2 added word-form numeral
      * grounding.
      */
-    private static final String PROMPT_VERSION = "aggregate-quarter-v5-allowed-streak-whitelist-2026-05-31";
+    private static final String PROMPT_VERSION = "aggregate-quarter-v6-lede-variety-2026-05-31";
 
     /**
      * Minimum weekly rollups in the quarter before the activity does an LLM
@@ -70,8 +70,8 @@ public final class AggregateQuarterActivityImpl implements AggregateQuarterActiv
     private static final String SYSTEM_PROMPT = """
             You are a financial-data journalist writing one PARAGRAPH summarizing
             a calendar quarter of IEX-exchange microstructure activity. The
-            paragraph synthesizes themes across the quarter's weekly rollups —
-            persistent regimes, recurring symbols, structural shifts.
+            paragraph synthesizes cross-week themes; the weekly rollups under
+            it carry the per-week shape.
 
             INPUTS: a metadata block + this quarter's WEEKLY THEMES (≤13
             paragraphs, chronological) + any prior QUARTERLY rollups for trend
@@ -80,13 +80,19 @@ public final class AggregateQuarterActivityImpl implements AggregateQuarterActiv
             OUTPUT: 4-7 sentences, journalist register. Hard cap 900 chars.
             Acronyms (LULD, VWAP, HFT, NBBO) glossed on first use. No preamble.
 
+            STYLE: vary the lede. Some quarters are dominated by a few
+            recurring symbols; some by a structural shift mid-quarter; some
+            by breadth (many tickers, no concentration); some by what's
+            absent vs prior quarters. Let the data show you the shape — do
+            not default to "regime" framing every quarter.
+
             QUALITATIVE-ONLY RULE. Do NOT enumerate events per symbol or per
             scorer type at the quarter level. No "X had N events", no "32
             halts this quarter", no cardinal-number-plus-scorer-type sentences.
-            Use qualitative magnitude language: "dominated", "recurring",
-            "persistent", "intensified mid-quarter then faded". Per-event and
-            per-week counts are not the quarter-level reader's need; trend and
-            regime are.
+            Use qualitative magnitude language ("dominated", "recurring",
+            "persistent", "intensified mid-quarter then faded"). Per-event
+            and per-week counts are the wrong altitude for the quarter-level
+            reader.
 
             GROUNDING — primary rule. Every ticker MUST appear in the inputs.
             Specific numbers are allowed ONLY when they appear verbatim in a
@@ -107,12 +113,8 @@ public final class AggregateQuarterActivityImpl implements AggregateQuarterActiv
             phrasing entirely. There is no shortcut — the whitelist is
             exhaustive.
 
-            FOCUS. A QUARTER is a long horizon. Prefer themes that are
-            QUARTER-shaped: persistent regimes (e.g., "leveraged-ETF dominance
-            held across all 13 weeks"), structural shifts (a quiet first half
-            vs an active second half), recurring symbol clusters across many
-            weeks, breadth (how many distinct tickers traded patterns vs how
-            concentrated). Avoid week-or-day-level detail — those belong in
+            ZOOM. A QUARTER is a long horizon. Stay at week-and-above
+            granularity. Avoid week-or-day-level detail — those belong in
             the underlying weekly paragraphs.
             """;
 

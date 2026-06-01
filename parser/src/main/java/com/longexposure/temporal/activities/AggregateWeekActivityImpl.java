@@ -69,7 +69,7 @@ public final class AggregateWeekActivityImpl implements AggregateWeekActivity {
      * numerals; see {@link SynthesizeDayActivityImpl}'s PROMPT_VERSION
      * comment for the full rationale.
      */
-    private static final String PROMPT_VERSION = "aggregate-v12-holistic-refactor-2026-05-31";
+    private static final String PROMPT_VERSION = "aggregate-v13-lede-variety-2026-05-31";
 
     /**
      * Prior weekly rollups passed as week-over-week trend context. Set to 13 =
@@ -102,11 +102,11 @@ public final class AggregateWeekActivityImpl implements AggregateWeekActivity {
                 to frame week-over-week trends; never present prior tickers as
                 this week's; never invent a longer history than what's listed)
 
-            WHAT THE PARAGRAPH IDENTIFIES:
-              - symbols or sectors recurring across multiple sessions
-              - regimes building or fading across the week
-              - session-phase drift across days
-              - the single most notable day or event worth surfacing by name
+            STYLE: vary the lede. Different weeks have different shapes — some
+            are dominated by recurring symbols, some by a single dramatic
+            session, some by a building trend across days, some by what's
+            absent compared to prior weeks. Let the data tell you what to
+            lead with. Do not always lead with "regime" or "shift" framing.
 
             QUALITATIVE-ONLY RULE: do NOT enumerate counts per symbol or scorer
             type ("TQQQ had 47 X events", "32 halts occurred"). Use qualitative

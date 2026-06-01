@@ -110,9 +110,11 @@ public final class Catalog {
             // day signal.
 
             "volume_deviation", new Entry(
-                    "A day-level deviation in IEX-observed volume on a single symbol versus its trailing-window median, "
-                  + "computed against the daily_volume_by_symbol cagg (400-day refresh window). Surfaces when today's volume "
-                  + "is N× the trailing median by a configured threshold.",
+                    "A SINGLE-DAY deviation in IEX-observed volume on a symbol versus its trailing-window median, "
+                  + "computed against the daily_volume_by_symbol cagg (400-day refresh window). The scorer fires on the "
+                  + "FIRST day a symbol's volume runs N× its trailing median — we observe today's anomaly without evidence "
+                  + "it persists. NOT a regime change; that would require multi-day persistence and a change-point detector "
+                  + "(neither is in scope for this scorer).",
                     List.of(
                             "news-driven attention on the symbol",
                             "sector or ETF-family flow",
@@ -122,15 +124,18 @@ public final class Catalog {
                     )),
 
             "time_in_book_drift", new Entry(
-                    "A day-level shift in the per-symbol average order lifetime (how long the typical order rests on the book "
-                  + "before delete or execute) versus its trailing-window median, computed against the daily_lifetime_by_symbol "
-                  + "table. Drift_x measures the symmetric magnitude in either direction (lifetimes shorter or longer).",
+                    "A SINGLE-DAY shift in the per-symbol average order lifetime (how long the typical order rests on "
+                  + "the book before delete or execute) versus its trailing-window median, computed against the "
+                  + "daily_lifetime_by_symbol table. Drift_x measures the symmetric magnitude in either direction "
+                  + "(lifetimes shorter or longer). The scorer fires on the FIRST day a symbol's average lifetime runs "
+                  + "N× its trailing median — we observe today's anomaly without evidence it persists. NOT a regime "
+                  + "change; that would require multi-day persistence and a change-point detector (neither is in scope).",
                     List.of(
-                            "shorter lifetimes — high-frequency algorithmic participants increasing activity",
-                            "shorter lifetimes — market-makers cycling quotes rapidly in response to volatility",
-                            "longer lifetimes — HFT withdrawal during quiet hours",
-                            "longer lifetimes — post-volatility cool-down period",
-                            "longer lifetimes — institutional-strategy entry resting passively"
+                            "shorter lifetimes — high-frequency algorithmic participants increasing activity TODAY",
+                            "shorter lifetimes — market-makers cycling quotes rapidly in response to today's volatility",
+                            "longer lifetimes — HFT withdrawal during today's quiet hours",
+                            "longer lifetimes — post-volatility cool-down within today's session",
+                            "longer lifetimes — institutional-strategy entry resting passively today"
                     ))
     );
 

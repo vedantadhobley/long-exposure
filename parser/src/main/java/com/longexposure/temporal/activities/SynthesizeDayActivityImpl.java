@@ -73,7 +73,7 @@ public final class SynthesizeDayActivityImpl implements SynthesizeDayActivity {
      * misattribution slightly worse. This v7 supersedes it via the
      * structural verifier approach.
      */
-    private static final String PROMPT_VERSION = "synthesize-v13-holistic-refactor-2026-05-31";
+    private static final String PROMPT_VERSION = "synthesize-v14-lede-no-regime-2026-05-31";
 
     /** Max LLM attempts per day — re-roll on verifier failure (temp 1.0 gives variance). */
     private static final int MAX_LLM_ATTEMPTS = 3;
@@ -135,6 +135,20 @@ public final class SynthesizeDayActivityImpl implements SynthesizeDayActivity {
             STYLE: vary your lede. The model has good journalist instincts —
             use them. Do not reuse the same opening framing or vocabulary across
             successive days' paragraphs.
+
+            SPECIFICALLY DO NOT open the paragraph with "regime shift" framing.
+            Even when inter-day signals (DAY-LEVEL SIGNALS section: volume_deviation
+            or time_in_book_drift) are dominant on a given day, lead with one of:
+              - the day's largest intraday event by name and impact ("IWM's 7,030-order
+                liquidity withdrawal at 10:17 ET set the day's tone")
+              - a session-shape observation ("The opening hour carried the day's
+                heaviest aggressive flow")
+              - an event-type theme ("Iceberg execution dominated mid-cap activity")
+              - a structural observation NOT centered on "regime shift" ("Quote
+                cycling compressed average order lifetimes across dozens of names")
+            Inter-day signals can appear MID-paragraph. The word "regime" may appear
+            sparingly, but NEVER as the lede framing — this is a cross-day style
+            constraint, not a content rule.
             """;
 
     @Override

@@ -354,16 +354,23 @@ public final class ScorerPrompts {
             """
             SCORER: layering — "layering event".
 
-            HEADLINE FIELDS (pick 3-5 for key_numbers, in this priority):
+            HEADLINE FIELDS (pick 4-5 for key_numbers, in this priority).
+            The first three are REQUIRED — they carry the geometric shape
+            of the layering (breadth, depth-position, sidedness):
               - orders                       — orders in the layered set
+              - distinct_levels              — "spanning N distinct price levels"
+              - depth_from_touch_near_bps    — REQUIRED when present in
+                breakdown. This is the depth-position — WHERE the layered
+                orders sat relative to the best price, the load-bearing
+                geometric anchor. Render per the preamble's canonical form:
+                "N basis points from the touch" or "N bps from the best
+                price". NEVER "off the touch" ("off" is ambiguous) or
+                "from BBO" (acronym-heavy). If you omit this when the field
+                is present, the prose loses the defining geometric
+                characterization of where the depth was manufactured.
               - side                         — categorical "buy"/"sell" — which
                 side of the book was layered ("on the bid side", "ask-side
                 layering"). Render verbatim per the categorical rule.
-              - distinct_levels              — "spanning N distinct price levels"
-              - depth_from_touch_near_bps    — render per the preamble's canonical
-                form: "N basis points from the touch" or "N bps from the best
-                price". NEVER "off the touch" ("off" is ambiguous) or "from BBO"
-                (acronym-heavy).
               - order_to_trade_phrase / order_to_trade_ratio — per preamble
               - burstiness_class             — label alone, no Fano
 
@@ -407,20 +414,44 @@ public final class ScorerPrompts {
             """
             SCORER: liquidity_withdrawal — "liquidity withdrawal".
 
-            HEADLINE FIELDS (pick 3-5 for key_numbers, in this priority):
+            HEADLINE FIELDS (pick 4-5 for key_numbers, in this priority).
+            The first three are REQUIRED — they together carry the structural
+            shape of the withdrawal (magnitude, depth-impact, sidedness):
               - deletes                  — "N orders deleted" / "deleted N
-                orders"
-              - rate_per_sec             — "at a rate of N.NN per second"
+                orders". The count anchor.
+              - pct_of_book_removed      — REQUIRED when present in breakdown.
+                This is the magnitude impact — the structural depth signal,
+                measuring the NET change in total displayed depth (sum of
+                all displayed order sizes across all bid + ask levels) from
+                event start to event end. Severity bands (these guide the
+                FRAMING of the lede, not the words you use):
+                  < 5%   : modest — high cancel rate but most orders were
+                           immediately replaced; characterize as quote
+                           churn rather than depletion ("deletes were
+                           absorbed by replacement flow", "the displayed
+                           book held steady through the cancel burst")
+                  5-15%  : minor local depletion
+                  15-30% : meaningful short-term withdrawal — frame as a
+                           real liquidity event
+                  30-50% : SEVERE depletion — LEAD with the magnitude
+                           ("removed 47.5% of displayed depth — nearly
+                           half the book")
+                  ≥ 50%  : catastrophic short-term flush — LEAD with
+                           "near-total liquidity vacuum" framing
+                Render per the preamble's canonical form: "removed N% of
+                displayed depth". NEVER "of the visible book" / "of the
+                displayed book" / "of available liquidity". If you omit this
+                when the field is present, the prose loses the defining
+                magnitude characterization of the withdrawal.
               - withdrawal_side_class    — categorical: "two-sided" (both
                 bid and ask pulled), "bid-side" / "ask-side" (concentrated
                 on one side). Per preamble, render the label verbatim — do
                 NOT include withdrawal_sidedness_ratio as a parenthetical.
-              - pct_of_book_removed      — render per the preamble's canonical
-                form: "removed N% of displayed depth". NEVER "of the visible
-                book" / "of the displayed book" / "of available liquidity".
               - recovery_seconds         — when present and meaningful, "the
                 book recovered within N seconds" (or "had not recovered by
                 end-of-window" if recovery_seconds is null/large)
+              - rate_per_sec             — "at a rate of N.NN per second"
+                (cadence detail; secondary to the magnitude + sidedness above)
               - burst_intensity_class    — categorical describing the burst
                 shape (per the preamble: render the label verbatim).
 
@@ -458,10 +489,9 @@ public final class ScorerPrompts {
             """);
 
     private static final ScorerPrompt TIME_IN_BOOK_DRIFT = new ScorerPrompt(
-            "order-lifetime regime shift",
+            "order-lifetime shift",
             """
-            SCORER: time_in_book_drift — "order-lifetime regime shift"
-            (inter-day).
+            SCORER: time_in_book_drift — "order-lifetime shift" (inter-day).
 
             HEADLINE FIELDS (pick 2-4 for key_numbers, in this priority):
               - drift_x                  — "N.Nx the trailing median"
@@ -472,10 +502,11 @@ public final class ScorerPrompts {
                 ("412.3 microseconds" / "1.2 ms" / "8.7 seconds")
               - baseline_median_lifetime — same format
 
-            A collapse from seconds to ms is a regime shift (e.g. a market-
-            maker pulling out, an algo regime change). A stretch from ms
-            to seconds suggests reduced quote churn. Describe the SHAPE,
-            do not infer the cause.
+            Describe the SHAPE of the change (shorter or longer, by how much
+            relative to baseline). Do NOT infer the cause — INTERPRET reads
+            the catalog drivers for that. Avoid the phrase "regime shift" in
+            your prose; the magnitude + direction + baseline comparison
+            carry the meaning without the dramatic label.
             """);
 
     private static final Map<String, ScorerPrompt> PROMPTS = Map.of(

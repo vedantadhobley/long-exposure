@@ -60,7 +60,7 @@ public final class InterpretEventActivityImpl implements InterpretEventActivity 
      * <p>v10 added the pattern-name mislabel check; v9 added supporting
      * analytics (slippage, OFI, etc.).
      */
-    private static final String PROMPT_VERSION = "interpret-v15-drivers-list-2026-05-31";
+    private static final String PROMPT_VERSION = "interpret-v16-no-regime-overclaim-2026-06-01";
 
     /** Half-window for the surrounding trade context. */
     private static final long WINDOW_SECONDS = 60L;
@@ -157,6 +157,37 @@ public final class InterpretEventActivityImpl implements InterpretEventActivity 
                 `direction` field for "shorter" or "longer"). Render as "N× shorter
                 than typical" or "N× longer than typical", NEVER as "N units" or
                 "N-point drift_x" (field-name leak).
+
+              - INTER-DAY VOCABULARY DISCIPLINE (time_in_book_drift and
+                volume_deviation). These scorers detect SINGLE-DAY DEVIATIONS from
+                a trailing baseline — they do NOT detect persistent regime
+                changes. The scorer fires on day 1 of a deviation; we have no
+                evidence the new behavior persists past today. Therefore:
+
+                FORBIDDEN: "regime shift" / "regime change" / "structural shift"
+                / "new normal" / "marked the start of" / "a new regime" — these
+                overclaim by asserting persistence we don't observe.
+
+                CORRECT VOCABULARY: "shift" / "compression" / "expansion" /
+                "drift" / "deviation" / "anomaly" / "the day's outlier" / "a
+                day-level departure from the trailing band" / "the symbol ran
+                Nx its baseline today". These describe the day's observation
+                without claiming it will continue. If a multi-day pattern WERE
+                present (it isn't visible to this scorer; it would require a
+                CUSUM or change-point detector), the synthesis or aggregate
+                tier would surface it from cross-day data — not the per-event
+                interpretation.
+
+                Examples:
+                - WRONG: "the regime shift on TQQQ from 800ms to 90ms suggests
+                  a new equilibrium" (overclaims persistence)
+                - RIGHT: "TQQQ's average order lifetime collapsed to 90ms
+                  today, a 9x compression vs the trailing 2-week median —
+                  consistent with high-frequency participants increasing
+                  activity, though whether this persists is a separate
+                  question"
+                - RIGHT: "an order-lifetime shift on AMD pulled today's
+                  average to 200ms, 4x shorter than its baseline"
 
               - `pre_event_ofi` near 0.0 means the book was balanced. Either say
                 "the book was balanced" or omit the metric entirely. Do NOT render
