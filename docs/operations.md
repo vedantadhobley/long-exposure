@@ -96,8 +96,13 @@ prevents crash but serialized waits add latency.
 cd ~/workspace/dev/long-exposure
 cp .env.example .env
 $EDITOR .env                                  # set POSTGRES_PASSWORD + TEMPORAL_POSTGRES_PASSWORD
+chmod 600 .env
 docker compose -f docker-compose.yml up -d --build
 ```
+
+Both passwords are required. Generate distinct values; do not use a shared
+development default. `POSTGRES_PASSWORD` must also match the gitignored
+`LONG_EXPOSURE_POSTGRES_PASS` used by the vedanta-systems BFF.
 
 Verify:
 

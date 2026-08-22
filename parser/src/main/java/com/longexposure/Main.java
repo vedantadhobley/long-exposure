@@ -577,7 +577,7 @@ public final class Main {
         String port = System.getenv().getOrDefault("POSTGRES_PORT", "5432");
         String db   = System.getenv().getOrDefault("POSTGRES_DB", "longexposure");
         String user = System.getenv().getOrDefault("POSTGRES_USER", "leuser");
-        String pwd  = System.getenv().getOrDefault("POSTGRES_PASSWORD", "lepass");
+        String pwd  = java.util.Objects.requireNonNull(System.getenv("POSTGRES_PASSWORD"), "POSTGRES_PASSWORD is required");
         String url = "jdbc:postgresql://" + host + ":" + port + "/" + db;
         System.out.println("db:               " + url + " (user=" + user + ")");
         return DriverManager.getConnection(url, user, pwd);
